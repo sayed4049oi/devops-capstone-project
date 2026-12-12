@@ -8,6 +8,8 @@ Test cases can be run with the following:
 import os
 import logging
 from unittest import TestCase
+from unittest.mock import patch
+import importlib
 from tests.factories import AccountFactory
 from service.common import status  # HTTP Status Codes
 from service.models import db, Account, init_db
@@ -123,4 +125,98 @@ class TestAccountService(TestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_415_UNSUPPORTED_MEDIA_TYPE)
 
-    # ADD YOUR TEST CASES HERE ...
+    def test_get_account_list(self):
+        """It should list all accounts"""
+        self._create_accounts(5)
+        response = self.client.get(BASE_URL)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.get_json()), 5)
+
+    def test_get_account(self):
+        """It should read an account"""
+        accounts = self._create_accounts(1)
+        account_id = accounts[0].id
+        response = self.client.get(f"{BASE_URL}/{account_id}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.get_json()["name"], accounts[0].name)
+
+    def test_get_account_not_found(self):
+        """It should return 404 for a missing account"""
+        response = self.client.get(f"{BASE_URL}/999")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_update_account(self):
+        """It should update an account"""
+        accounts = self._create_accounts(1)
+        account = accounts[0]
+        data = account.serialize()
+        data["name"] = "Updated Name"
+        response = self.client.put(
+            f"{BASE_URL}/{account.id}",
+            json=data,
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.get_json()["name"], "Updated Name")
+
+    def test_update_account_not_found(self):
+        """It should return 404 when updating a missing account"""
+        response = self.client.put(
+            f"{BASE_URL}/999",
+            json={"name": "Missing"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_delete_account(self):
+        """It should delete an account"""
+        accounts = self._create_accounts(1)
+        account_id = accounts[0].id
+        response = self.client.delete(f"{BASE_URL}/{account_id}")
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(response.data, b"")
+        response = self.client.get(f"{BASE_URL}/{account_id}")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_delete_account_not_found(self):
+        """It should return 404 when deleting a missing account"""
+        response = self.client.delete(f"{BASE_URL}/999")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_security_headers(self):
+        """It should include secure headers and CORS policy"""
+        response = self.client.get("/", headers={"Origin": "https://example.com"})
+        self.assertIn("X-Frame-Options", response.headers)
+        self.assertIn("Content-Security-Policy", response.headers)
+        self.assertIn("Access-Control-Allow-Origin", response.headers)
+
+    def test_method_not_allowed(self):
+        """It should handle unsupported methods"""
+        response = self.client.patch(f"{BASE_URL}/1")
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_internal_error_handler(self):
+        """It should render the internal server error response"""
+        from service.common.error_handlers import internal_server_error
+
+        response, status_code = internal_server_error(Exception("test"))
+        self.assertEqual(status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(response.get_json()["error"], "Internal Server Error")
+
+    def test_database_configuration_environment(self):
+        """It should read database settings from environment variables"""
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_USER": "test",
+                "DATABASE_PASSWORD": "secret",
+                "DATABASE_NAME": "accounts",
+                "DATABASE_HOST": "database",
+            },
+            clear=False,
+        ):
+            os.environ.pop("DATABASE_URI", None)
+            import service.config
+
+            importlib.reload(service.config)
+            self.assertIn("database", service.config.DATABASE_URI)
